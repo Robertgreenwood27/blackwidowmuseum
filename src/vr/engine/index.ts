@@ -10,7 +10,8 @@
  * Controls
  *   Headset  left stick: walk · right stick: push forward to aim a teleport
  *            arc, release to jump; left/right to snap-turn · trigger: read
- *            the case you point at, or go through the door you point at
+ *            the case you point at, or go through the door you point at ·
+ *            B / Y: set your eye height to standing (if you feel too low)
  *   Desktop  click to look around (mouse) · WASD / arrows to walk ·
  *            click a case to read it, a doorway to go through · Esc to let go
  */
@@ -34,6 +35,7 @@ export type Engine = {
 };
 
 const EYE = 1.6; // desktop eye height
+const STAND = 1.65; // eye height a visitor is lifted to in a headset when the floor is unknown or they sit
 const WALK = 1.7; // m/s
 const SNAP = Math.PI / 6;
 const FADE = 0.22; // seconds each way
@@ -334,13 +336,33 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
       camera.position.set(0, EYE, 0);
       camera.rotation.set(0, 0, 0);
       dolly.rotation.y = headYawSaved;
+      lift = 0;
+      dolly.position.y = 0;
     });
+    xrTime = 0;
+    autoLifted = false;
     ev.onXR(true);
     // after the first XR frame the head pose is known; re-place the visitor where they stood
     const s = { x: dolly.position.x, z: dolly.position.z, yaw: dolly.rotation.y };
     requestAnimationFrame(() => setTimeout(() => place(s.x, s.z, s.yaw), 50));
   }
   let headYawSaved = 0;
+
+  /*
+   * Eye height. With a "local-floor" space the headset reports your head's
+   * height above the real floor and nothing needs doing. Some sessions get
+   * no floor (head at ~0 m, as if crawling), and seated visitors sit low.
+   * So: in the first seconds, a head under 1 m is lifted to standing height
+   * automatically, and B / Y re-does it whenever you like.
+   */
+  let lift = 0;
+  let xrTime = 0;
+  let autoLifted = false;
+  const standUp = () => {
+    lift = STAND - camera.position.y; // camera.position = tracked head pose, relative to the dolly's floor
+    dolly.position.y = lift;
+  };
+  const pressed = new WeakMap<object, boolean>();
 
   /* ---------------------------------------------------------------- loop */
   const timer = new THREE.Timer();
@@ -404,6 +426,12 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
       }
     } else if (frame) {
       reticle.visible = false;
+      xrTime += dt;
+      const headY = camera.position.y;
+      if (!autoLifted && xrTime > 0.4 && xrTime < 4 && headY !== 0 && headY < 1.0) {
+        standUp();
+        autoLifted = true;
+      }
       let aimingNow = false;
       for (const h of hands) {
         const gp = h.source?.gamepad;
@@ -418,6 +446,10 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
           h.dot.position.copy(p.point);
         }
         if (!gp || busy) continue;
+        // B (right) or Y (left): stand up
+        const b = !!gp.buttons[5]?.pressed;
+        if (b && !pressed.get(gp)) standUp();
+        pressed.set(gp, b);
         const ax = gp.axes[2] ?? 0, ay = gp.axes[3] ?? 0;
         if (h.source?.handedness === "left") {
           // smooth walk, relative to where you look
