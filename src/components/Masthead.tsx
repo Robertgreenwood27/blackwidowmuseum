@@ -13,6 +13,7 @@ export function Masthead() {
         </span>
       </Link>
       <nav className={s.nav} aria-label="Museum">
+        <Link href="/vr">Walk in</Link>
         <Link href="/catalogue">Catalogue</Link>
         <Link href="/archive">Archive</Link>
       </nav>

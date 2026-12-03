@@ -4,6 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:vr": "next dev --experimental-https -H 0.0.0.0",
+    "kit": "blender -b --factory-startup --python scripts/blender/build-kit.py",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",

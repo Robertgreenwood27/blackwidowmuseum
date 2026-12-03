@@ -94,6 +94,31 @@ Media entries carry `generated: true|false` and `review: pending|approved`. Pend
 its YAML path. Approve one by setting `review: approved`. Replace one by overwriting the `.webp` in
 `public/specimens/`. Full-resolution PNG originals are in `media-originals/` (git-ignored).
 
+## The walkthrough (VR + desktop)
+
+`/vr` is the same collection laid out as a building you walk through: in a headset (WebXR, e.g. the
+Quest browser) or on a desktop (click to look, WASD to walk). Nothing in `content/` changes for it.
+
+- **Floor plan** (`src/vr/plan.ts`, served as the static `/vr/plan.json`): the folders, read as
+  architecture. The museum root is the **Rotunda** (one doorway per vault). A vault is a **gallery**
+  whose exhibits hang in bays down both walls. An exhibit with halls is a **doorway** in its parent's
+  gallery, opening on its own, smaller gallery of halls. A new exhibit or vault gets its place in the
+  building automatically.
+- **Themes** (`src/vr/engine/themes.ts`): one architecture per vault (ribbed anatomical theatre, lab,
+  silk room, listening room, nursery, cabinet of species, the house). Halls inherit their vault's
+  theme at a more intimate scale.
+- **Kit** (`scripts/blender/build-kit.py` → `public/models/museum/kit.glb`): portal, frame, picture
+  light, bench, plinth, vitrine, ceiling rib, modelled in Blender by script. Edit the script, then
+  `npm run kit` to rebuild (also saves `media-originals/museum-kit.blend` for hand-tweaking).
+- **Engine** (`src/vr/engine/`): only the room you stand in exists; doorways fade, dispose and build.
+- Deep links: `/vr?at=<exhibit id>` starts you in front of that case. `/vr?debug` adds a `__walk`
+  console handle (`__walk.go("venom")`, `__walk.read("body.hourglass")`).
+
+**In a headset:** WebXR needs HTTPS. Either open a deployed URL in the headset browser, or run
+`npm run dev:vr` and open `https://<this computer's LAN IP>:3000/vr` (accept the self-signed
+certificate warning). Left stick walks, right stick forward aims a teleport (release to jump),
+right stick sideways snap-turns, trigger reads a case or goes through a doorway.
+
 ## Routes reserved by the building
 
-`/catalogue`, `/archive` and `/conservation` are fixed rooms, so don't name a vault any of those.
+`/catalogue`, `/archive`, `/conservation` and `/vr` are fixed rooms, so don't name a vault any of those.

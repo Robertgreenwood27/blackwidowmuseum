@@ -19,6 +19,9 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   images: { unoptimized: true },
+  // `npm run dev:vr` serves the walkthrough to a headset on the home network
+  // (https://<this computer's LAN IP>:3000/vr). Dev-only: production ignores it.
+  allowedDevOrigins: ["192.168.*.*", "10.*.*.*", "172.*.*.*"],
   async headers() {
     return [
       { source: "/specimens/:path*", headers: [{ key: "Cache-Control", value: PUBLIC_ASSET_CACHE }] },
