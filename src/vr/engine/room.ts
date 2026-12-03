@@ -22,6 +22,7 @@ import { glowTexture, makePanel, SILK_3, type Block, type Fonts, type Panel } fr
 import { beads, cornerWeb, drape, hash, rng, strands, tangle } from "./silk";
 import { hallsTheme, themeFor, type Theme } from "./themes";
 import { loadWidow, type Widow } from "@/components/entrance/widow";
+import { ellipse, palmWidow, type Surface } from "./palm";
 import { grabbable, type Grabbable } from "./grab";
 
 export type Action =
@@ -53,7 +54,14 @@ export type BuiltRoom = {
   dispose: () => void;
 };
 
-export type BuildContext = { plan: Plan; kit: Kit; fonts: Fonts; anisotropy: number };
+export type BuildContext = {
+  plan: Plan;
+  kit: Kit;
+  fonts: Fonts;
+  anisotropy: number;
+  /** the visitor's palms (or controllers), as surfaces a life-size widow can walk onto */
+  palms: Surface[];
+};
 
 /* ---------------------------------------------------------------- layout */
 const ROW = 3.4; // bay pitch along a wall
@@ -67,6 +75,9 @@ const IMG_Y = 1.62;
 
 type Slot = { group: THREE.Group; inv: THREE.Matrix4 };
 /** bays the wall is cut open for: doors to halls, and doors out of the building */
+/** the case that gets a life-size widow on a stand */
+const LIFE_SIZE = "body.size";
+
 const opens = (b: Bay) => b.kind === "door" || b.kind === "external";
 
 type DoorRec = { slot: Slot; target: string; action: Action };
@@ -369,6 +380,7 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
       return;
     }
     plate(g, b.image?.src, IMG_X, IMG_Y, 1);
+    if (b.id === LIFE_SIZE) lifeSize(s, b);
     const p = panel(placardBlocks(b, true), { width: 1.0, border: true });
     p.mesh.position.set(0.3, Math.max(2.22, 0.75 + p.height), 0.025);
     g.add(p.mesh);
@@ -842,6 +854,60 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
       default:
         break;
     }
+  }
+
+  /* ---------------------------------------------------------------- life size */
+  /**
+   * A small stand in front of the Size case with a true-scale female on it,
+   * who will walk onto a visitor's palm (see palm.ts). Her body length is the
+   * middle of the case's own first figure (female body length).
+   */
+  function lifeSize(s: Slot, b: PlanText) {
+    const nums = (b.figures[0]?.value.match(/[\d.]+/g) ?? []).map(Number).filter((n) => n > 0);
+    const mm = nums.length ? Math.round(((Math.min(...nums) + Math.max(...nums)) / 2) * 2) / 2 : 12;
+    const X = 0.95, Z = 0.62, TOP = 1.02, R = 0.13;
+    const g = s.group;
+    const lacquer = new THREE.MeshStandardMaterial({ color: 0x141117, roughness: 0.45 });
+    const bone = new THREE.MeshStandardMaterial({ color: 0xd9d1c1, roughness: 0.9 });
+    const brass = new THREE.MeshStandardMaterial({ color: 0x8a6a3a, roughness: 0.35, metalness: 0.9 });
+    const column = new THREE.BoxGeometry(0.24, TOP - 0.03, 0.24);
+    const top = new THREE.CylinderGeometry(R, R, 0.025, 40);
+    const ring = new THREE.TorusGeometry(R, 0.006, 8, 48);
+    bin.push(lacquer, bone, brass, column, top, ring);
+    const c = new THREE.Mesh(column, lacquer);
+    c.position.set(X, (TOP - 0.03) / 2, Z);
+    const t = new THREE.Mesh(top, bone);
+    t.position.set(X, TOP - 0.0125, Z);
+    const r = new THREE.Mesh(ring, brass);
+    r.rotation.x = Math.PI / 2;
+    r.position.set(X, TOP - 0.012, Z);
+    g.add(c, t, r);
+    const label = panel(
+      [
+        { t: "label", text: "Life size", size: 15 },
+        { t: "text", text: `${mm} mm of body, from the figures above. In a headset: hold a hand out flat beside her, palm up, and keep still.`, size: 17 },
+      ],
+      { width: 0.2, board: null, pad: 0.008, ppm: 1600 },
+    );
+    label.mesh.position.set(X - 0.1, TOP - 0.07, Z + 0.121);
+    g.add(label.mesh);
+    const w = new THREE.Vector3(X, 0, Z).applyMatrix4(g.matrixWorld);
+    block(w.x, w.z, R, R);
+
+    const frame = new THREE.Object3D();
+    frame.position.set(X, TOP, Z);
+    g.add(frame);
+    const stand: Surface = { frame, inside: ellipse(R - 0.008, R - 0.008), tracked: true, speed: 0, fixed: true };
+    let pw: Awaited<ReturnType<typeof palmWidow>> | null = null;
+    let gone = false;
+    bin.push({ dispose: () => { gone = true; pw?.dispose(); } });
+    palmWidow(stand, group, mm / 1000)
+      .then((x) => {
+        if (gone) return x.dispose();
+        pw = x;
+        animators.push((time, dt) => x.update(dt, time, ctx.palms));
+      })
+      .catch((e) => console.warn("life-size widow", e));
   }
 
   /* ---------------------------------------------------------------- the widow */

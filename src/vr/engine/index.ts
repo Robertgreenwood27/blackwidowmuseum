@@ -26,6 +26,7 @@ import { ROTUNDA } from "../types";
 import { loadKit, type Kit } from "./kit";
 import { loadFonts, makePanel, SILK_3, type Block, type Fonts, type Panel } from "./panels";
 import { buildRoom, type Action, type BuiltRoom } from "./room";
+import { ellipse, type Surface } from "./palm";
 import { Holding, type Grabbable } from "./grab";
 import { XRControllerModelFactory } from "three/examples/jsm/webxr/XRControllerModelFactory.js";
 import { XRHandModelFactory } from "three/examples/jsm/webxr/XRHandModelFactory.js";
@@ -123,7 +124,7 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
     room = null;
     renderer.renderLists.dispose();
     const r = plan.rooms[next];
-    room = await buildRoom(r, { plan, kit, fonts, anisotropy });
+    room = await buildRoom(r, { plan, kit, fonts, anisotropy, palms });
     scene.add(room.group);
     scene.fog = new THREE.FogExp2(room.theme.fog, room.theme.fogDensity);
     roomId = next;
@@ -371,6 +372,76 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
     ctl.addEventListener("squeezeend", () => h.held && release(h));
     return h;
   });
+
+  /* ---------------------------------------------------------------- palms */
+  // Each hand as a flat surface a life-size widow can walk on (palm.ts):
+  // a tracked hand's palm, or, holding a controller, its face.
+  type Palm = Surface & { kind: "hand" | "pad"; debug: { p: THREE.Vector3; tilt: number } | null; seen: boolean };
+  const palmArea = ellipse(0.036, 0.048, -0.004);
+  const padArea = ellipse(0.022, 0.022);
+  const palms: Palm[] = hands.map(() => {
+    const frame = new THREE.Object3D();
+    scene.add(frame);
+    const p: Palm = {
+      frame, kind: "hand", tracked: false, speed: 0, debug: null, seen: false,
+      inside: (x, z) => (p.kind === "hand" ? palmArea(x, z) : padArea(x, z)),
+    };
+    return p;
+  });
+  // the face of a Quest controller, in grip space (from the controller model's button layout)
+  const PAD_AT = new THREE.Vector3(0, 0.011, -0.021);
+  const PAD_Q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0.8, -0.6));
+  const PALM_SKIN = 0.013; // palm surface above the joints' centre line
+  const pj = (hs: THREE.XRHandSpace, n: string, out: THREE.Vector3) => {
+    const j = hs.joints[n as XRHandJoint];
+    return j && j.visible ? j.getWorldPosition(out) : null;
+  };
+  const pw = new THREE.Vector3(), pm = new THREE.Vector3(), pi = new THREE.Vector3(), pk = new THREE.Vector3();
+  const pAlong = new THREE.Vector3(), pAcross = new THREE.Vector3(), pN = new THREE.Vector3(), pX = new THREE.Vector3();
+  const pTo = new THREE.Vector3(), pQ = new THREE.Quaternion(), pM = new THREE.Matrix4();
+  function updatePalms(dt: number) {
+    hands.forEach((h, i) => {
+      const p = palms[i];
+      let ok = false;
+      if (p.debug) {
+        pTo.copy(p.debug.p);
+        pQ.setFromAxisAngle(new THREE.Vector3(0, 0, 1), p.debug.tilt);
+        p.kind = "hand";
+        ok = true;
+      } else if (renderer.xr.isPresenting && h.source?.hand) {
+        const hs = h.handSpace;
+        if (pj(hs, "wrist", pw) && pj(hs, "middle-finger-phalanx-proximal", pm) && pj(hs, "index-finger-phalanx-proximal", pi) && pj(hs, "pinky-finger-phalanx-proximal", pk)) {
+          pAlong.subVectors(pm, pw).normalize(); // toward the fingers
+          pAcross.subVectors(pi, pk);
+          pN.crossVectors(pAcross, pAlong).normalize();
+          if (h.source.handedness === "left") pN.negate(); // out of the palm, either hand
+          const z = pAlong.negate().addScaledVector(pN, pAlong.dot(pN) * -1).normalize(); // toward the wrist
+          pX.crossVectors(pN, z);
+          pM.makeBasis(pX, pN, z);
+          pQ.setFromRotationMatrix(pM);
+          pTo.copy(pw).lerp(pm, 0.55).addScaledVector(pN, PALM_SKIN);
+          p.kind = "hand";
+          ok = true;
+        }
+      } else if (renderer.xr.isPresenting && h.source && !h.source.hand) {
+        h.grip.updateWorldMatrix(true, false);
+        pTo.copy(PAD_AT).applyMatrix4(h.grip.matrixWorld);
+        pQ.setFromRotationMatrix(pM.extractRotation(h.grip.matrixWorld)).multiply(PAD_Q);
+        p.kind = "pad";
+        ok = true;
+      }
+      if (ok) {
+        const k = p.seen ? 1 - Math.exp(-dt * 30) : 1; // tracking jitters; she shouldn't
+        const moved = p.seen ? p.frame.position.distanceTo(pTo) : 0;
+        p.frame.position.lerp(pTo, k);
+        p.frame.quaternion.slerp(pQ, k);
+        p.speed += ((p.seen ? moved / Math.max(dt, 1e-3) : 0) - p.speed) * Math.min(1, dt * 8);
+        p.frame.updateMatrixWorld(true);
+      }
+      p.seen = ok;
+      p.tracked = ok;
+    });
+  }
 
   /** Where this hand holds things: between thumb and finger, or the controller's grip. */
   const holdPoint = (h: Hand) => {
@@ -634,6 +705,7 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
     }
 
     holding.update(dt);
+    updatePalms(dt);
     if (room && !busy) {
       room.update(t, dt);
       const door = room.doorAt(headWorld());
@@ -664,6 +736,14 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
         hold: () => room?.grabbables[0] && startInspecting(room.grabbables[0]),
         turn: (yaw: number, pitch: number) => inspecting?.object.rotateY(yaw).rotateX(pitch),
         drop: () => stopInspecting(),
+        // pretend hand i is held flat (tilt about z, radians) at a world point; palm(i) to put it away
+        palm: (i: number, x?: number, y?: number, z?: number, tilt = 0) =>
+          (palms[i].debug = x === undefined ? null : { p: new THREE.Vector3(x, y, z), tilt }),
+        look: (p: number, fov = 70) => {
+          pitch = p;
+          camera.fov = fov;
+          camera.updateProjectionMatrix();
+        },
         held: () => room?.grabbables.map((g) => ({ held: holding.isHeld(g), parent: g.object.parent?.type, at: g.object.getWorldPosition(new THREE.Vector3()).toArray().map((v) => +v.toFixed(3)) })),
       },
     });

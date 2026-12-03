@@ -90,7 +90,8 @@ export type Widow = {
   dispose: () => void;
 };
 
-export async function loadWidow(): Promise<Widow> {
+/** The dressed rig as authored (faces -X, +Y dorsal, rest pose = standing), for callers that pose her themselves. */
+export async function loadWidowModel(): Promise<{ model: THREE.Group; dispose: () => void }> {
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
   const gltf = await loader.loadAsync(BASE + "widow.glb");
@@ -101,6 +102,23 @@ export async function loadWidow(): Promise<Widow> {
     if ((o as THREE.SkinnedMesh).isSkinnedMesh) skinned = o as THREE.SkinnedMesh;
   });
   if (skinned) dress(skinned);
+
+  const dispose = () => {
+    model.traverse((o) => {
+      const m = o as THREE.Mesh;
+      m.geometry?.dispose();
+      const mat = m.material as THREE.MeshPhysicalMaterial | undefined;
+      if (mat) {
+        [mat.map, mat.normalMap, mat.roughnessMap, mat.envMap].forEach((x) => x?.dispose());
+        mat.dispose();
+      }
+    });
+  };
+  return { model, dispose };
+}
+
+export async function loadWidow(): Promise<Widow> {
+  const { model, dispose } = await loadWidowModel();
 
   // Hang her: head down (model -X → world -Y), venter toward the viewer
   // (model -Y → world +Z), so the dorsal side faces the scaffold behind her.
@@ -149,18 +167,6 @@ export async function loadWidow(): Promise<Widow> {
       if (l.patella && l.p0) l.patella.quaternion.copy(l.p0).multiply(q.setFromAxisAngle(X, -tap));
     }
     if (abdomen && ab0) abdomen.quaternion.copy(ab0).multiply(q.setFromAxisAngle(X, Math.sin(t * 0.9) * 0.012));
-  };
-
-  const dispose = () => {
-    model.traverse((o) => {
-      const m = o as THREE.Mesh;
-      m.geometry?.dispose();
-      const mat = m.material as THREE.MeshPhysicalMaterial | undefined;
-      if (mat) {
-        [mat.map, mat.normalMap, mat.roughnessMap, mat.envMap].forEach((x) => x?.dispose());
-        mat.dispose();
-      }
-    });
   };
 
   return { root, update, dispose };
