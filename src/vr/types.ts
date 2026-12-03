@@ -27,7 +27,8 @@ export type PlanText = {
 export type Bay =
   | ({ kind: "case" } & PlanText)
   | ({ kind: "door"; target: string; halls: number } & PlanText)
-  | { kind: "planned"; id: string; accession: string; title: string; kicker?: string };
+  | { kind: "planned"; id: string; accession: string; title: string; kicker?: string }
+  | { kind: "external"; id: string; url: string; title: string; kicker: string; note: string; glimpse?: string };
 
 export type Room = {
   id: string;

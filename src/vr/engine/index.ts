@@ -139,6 +139,27 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
     busy = false;
   }
 
+  /**
+   * Leave the building for another site (Vesper). We navigate while the
+   * headset session is still running: a browser that supports WebXR
+   * navigation can then carry you straight into the next experience
+   * (it fires "sessiongranted" there). Otherwise the session simply ends.
+   * The destination is told where to send you back: this doorway.
+   */
+  async function leave(url: string, from: string) {
+    if (busy) return;
+    busy = true;
+    closeReader();
+    fadeTarget = 1;
+    await wait(FADE + 0.1);
+    const back = new URL("/vr", window.location.origin);
+    back.searchParams.set("at", from);
+    const to = new URL(url);
+    to.searchParams.set("from", "museum");
+    to.searchParams.set("return", back.toString());
+    window.location.assign(to.toString());
+  }
+
   /* ---------------------------------------------------------------- reader */
   let reader: Panel | null = null;
   function readerBlocks(t: PlanText): { left: Block[]; right: Block[] } {
@@ -210,6 +231,7 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
   };
   const act = (a: Action) => {
     if (a.kind === "go") void goTo(a.target);
+    else if (a.kind === "leave") void leave(a.url, a.from);
     else if (a.kind === "read") openReader(a.text);
     else if (!renderer.xr.isPresenting) startInspecting(a.grab);
   };
@@ -614,8 +636,8 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
     holding.update(dt);
     if (room && !busy) {
       room.update(t, dt);
-      const to = room.doorAt(headWorld());
-      if (to) void goTo(to);
+      const door = room.doorAt(headWorld());
+      if (door) act(door);
     }
     renderer.render(scene, camera);
   });
@@ -629,7 +651,7 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
       for (const r of Object.values(plan.rooms)) {
         if (r.intro?.id === id) return r.intro;
         const b = r.bays.find((x) => x.id === id);
-        if (b && b.kind !== "planned") return b;
+        if (b && (b.kind === "case" || b.kind === "door")) return b;
       }
       return null;
     };

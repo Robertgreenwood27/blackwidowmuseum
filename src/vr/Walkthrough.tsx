@@ -24,6 +24,16 @@ export default function Walkthrough() {
   useEffect(() => {
     let cancelled = false;
     let e: Engine | null = null;
+    // Arriving from another VR page (Vesper) on a browser that supports WebXR
+    // navigation: the headset session is offered to us, so step straight back
+    // into the building instead of asking for a button press. Listen at once;
+    // the engine may still be loading when it fires.
+    let granted = false;
+    const onGranted = () => {
+      granted = true;
+      engine.current?.enterVR().catch(() => undefined); // not granted after all: the button still works
+    };
+    navigator.xr?.addEventListener("sessiongranted", onGranted);
     (async () => {
       const [{ startEngine }, plan] = await Promise.all([
         import("./engine"),
@@ -42,6 +52,7 @@ export default function Walkthrough() {
       if (cancelled) return e.dispose();
       engine.current = e;
       setState("ready");
+      if (granted) e.enterVR().catch(() => undefined);
       setVr(await e.vrSupported);
     })().catch((err) => {
       console.error("[walkthrough]", err);
@@ -49,6 +60,7 @@ export default function Walkthrough() {
     });
     return () => {
       cancelled = true;
+      navigator.xr?.removeEventListener("sessiongranted", onGranted);
       e?.dispose();
       engine.current = null;
     };

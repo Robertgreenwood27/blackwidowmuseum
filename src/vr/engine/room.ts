@@ -24,7 +24,12 @@ import { hallsTheme, themeFor, type Theme } from "./themes";
 import { loadWidow, type Widow } from "@/components/entrance/widow";
 import { grabbable, type Grabbable } from "./grab";
 
-export type Action = { kind: "read"; text: PlanText } | { kind: "go"; target: string } | { kind: "hold"; grab: Grabbable };
+export type Action =
+  | { kind: "read"; text: PlanText }
+  | { kind: "go"; target: string }
+  /** leave the building for another site; `from` is the doorway, so visitors can be sent back to it */
+  | { kind: "leave"; url: string; from: string }
+  | { kind: "hold"; grab: Grabbable };
 
 export type BuiltRoom = {
   group: THREE.Group;
@@ -42,7 +47,7 @@ export type BuiltRoom = {
    */
   intrusion: (x: number, z: number) => number;
   /** if the head has stepped through a doorway, where does it lead? */
-  doorAt: (head: THREE.Vector3) => string | null;
+  doorAt: (head: THREE.Vector3) => Action | null;
   spawn: (from: string | null, at?: string) => { x: number; z: number; yaw: number };
   update: (t: number, dt: number) => void;
   dispose: () => void;
@@ -61,7 +66,10 @@ const IMG_X = -0.72; // plate centre within a bay
 const IMG_Y = 1.62;
 
 type Slot = { group: THREE.Group; inv: THREE.Matrix4 };
-type DoorRec = { slot: Slot; target: string };
+/** bays the wall is cut open for: doors to halls, and doors out of the building */
+const opens = (b: Bay) => b.kind === "door" || b.kind === "external";
+
+type DoorRec = { slot: Slot; target: string; action: Action };
 
 const yawFacing = (dx: number, dz: number) => Math.atan2(-dx, -dz);
 
@@ -257,7 +265,9 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
   };
 
   /** A doorway: Blender portal, a dark passage beyond, its lintel label, a hit plane. */
-  const doorway = (s: Slot, target: string, lintel: Block[], glimpse?: string) => {
+  /** `target` is a room id, or a URL when `leaveFrom` (the doorway's id) is set: a door out of the building. */
+  const doorway = (s: Slot, target: string, lintel: Block[], glimpse?: string, leaveFrom?: string) => {
+    const action: Action = leaveFrom ? { kind: "leave", url: target, from: leaveFrom } : { kind: "go", target };
     const g = s.group;
     const portal = kit.piece("Portal");
     portal.position.set(0, 0, 0.16);
@@ -287,9 +297,9 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
     const label = panel(lintel, { width: 2.6, board: null, center: true, pad: 0.02, ppm: 900 });
     label.mesh.position.set(-1.3, Math.min(theme.height - 0.12, 2.98 + label.height), 0.17);
     g.add(label.mesh);
-    hit(g, DOOR_W, DOOR_H, 0, DOOR_H / 2, 0.02, { kind: "go", target });
+    hit(g, DOOR_W, DOOR_H, 0, DOOR_H / 2, 0.02, action);
     pool(g, 0, 2.2);
-    doors.push({ slot: s, target });
+    doors.push({ slot: s, target, action });
   };
 
   const placardBlocks = (b: PlanText, compact: boolean): Block[] => {
@@ -327,6 +337,20 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
           ...(b.kicker ? [{ t: "text", text: b.kicker, size: 32, font: "display", italic: true, color: "rgba(236,230,217,.7)" } as Block] : []),
         ],
         b.image?.src,
+      );
+      return;
+    }
+    if (b.kind === "external") {
+      doorway(
+        s,
+        b.url,
+        [
+          { t: "label", text: b.note, size: 22 },
+          { t: "title", text: b.title, size: 92, gap: 4 },
+          { t: "text", text: b.kicker, size: 34, font: "display", italic: true, color: "rgba(236,230,217,.75)" },
+        ],
+        b.glimpse,
+        b.id,
       );
       return;
     }
@@ -495,8 +519,8 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
     // side walls: slot local x runs along the wall; left wall local x = depth, right wall local x = -depth
     const sLeft = slot(-W / 2, 0, Math.PI / 2);
     const sRight = slot(W / 2, 0, -Math.PI / 2);
-    add(sLeft, 0, L, bays.filter((x) => x.left && x.b.kind === "door").map((x) => -x.z));
-    add(sRight, -L, 0, bays.filter((x) => !x.left && x.b.kind === "door").map((x) => x.z));
+    add(sLeft, 0, L, bays.filter((x) => x.left && opens(x.b)).map((x) => -x.z));
+    add(sRight, -L, 0, bays.filter((x) => !x.left && opens(x.b)).map((x) => x.z));
     const wallGeo = mergeGeometries(geos);
     geos.forEach((gg) => gg.dispose());
     bin.push(wallGeo);
@@ -631,7 +655,7 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
       }
     }
 
-    buildFeature(theme, W, H, L, bays.map((x) => ({ z: x.z, left: x.left, door: x.b.kind === "door" })));
+    buildFeature(theme, W, H, L, bays.map((x) => ({ z: x.z, left: x.left, door: opens(x.b) })));
     if (theme.feature !== "silk") ceilingWebs(W, H, L);
   }
 
@@ -888,7 +912,7 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
     doorAt: (head) => {
       for (const d of doors) {
         const l = throat(head, d);
-        if (Math.abs(l.x) < DOOR_W / 2 && l.z < -0.3 && l.z > -2) return d.target;
+        if (Math.abs(l.x) < DOOR_W / 2 && l.z < -0.3 && l.z > -2) return d.action;
       }
       return null;
     },
@@ -896,6 +920,11 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
       if (at) {
         const s = bayFronts.get(at);
         if (s) {
+          // back from a door out of the building: step in from it, facing the room
+          if (at.startsWith("external.")) {
+            const { p, n } = front(s, 1.4);
+            return { x: p.x, z: p.z, yaw: yawFacing(n.x, n.z) };
+          }
           const { p, n } = front(s, 1.9);
           return { x: p.x, z: p.z, yaw: yawFacing(-n.x, -n.z) };
         }

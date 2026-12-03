@@ -19,6 +19,7 @@ import { roman, shortAccession } from "@/museum/format";
 import { mediaUrl } from "@/museum/media";
 import type { ExhibitNode } from "@/museum/schema";
 
+import { EXTERNAL_DOORS } from "./externals";
 import { ROTUNDA, type Bay, type Plan, type PlanText, type Room } from "./types";
 
 export type { Bay, Plan, PlanText, Room };
@@ -118,6 +119,13 @@ export function buildPlan(): Plan {
     }
   };
   vaults.forEach(addRoom);
+
+  // doors out of the building open after a room's own exhibits
+  for (const d of EXTERNAL_DOORS) {
+    if (!rooms[d.room]) continue;
+    rooms[d.room].bays.push({ kind: "external", ...d });
+    where[d.id] = d.room; // /vr?at=external.vesper brings a returning visitor back to that door
+  }
 
   // deep links into planned sub-folders still resolve to the nearest room
   for (const n of cat.byId.values()) {
