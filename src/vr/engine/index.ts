@@ -373,13 +373,20 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
   const tryMove = (dx: number, dz: number) => {
     if (!room) return;
     headWorld();
+    // A step is fine if it lands somewhere free, or if it gets you less stuck
+    // than you are: in a headset your real head can lean into a case or wall.
+    const r = room;
+    const now = r.intrusion(head.x, head.z);
+    const ok = (x: number, z: number) => {
+      const d = r.intrusion(x, z);
+      return d === 0 || d < now - 1e-5;
+    };
     // slide along walls: try the full step, then each axis on its own
-    if (room.walkable(head.x + dx, head.z + dz)) {
+    if (ok(head.x + dx, head.z + dz)) {
       dolly.position.x += dx;
       dolly.position.z += dz;
-    }
-    else if (room.walkable(head.x + dx, head.z)) dolly.position.x += dx;
-    else if (room.walkable(head.x, head.z + dz)) dolly.position.z += dz;
+    } else if (ok(head.x + dx, head.z)) dolly.position.x += dx;
+    else if (ok(head.x, head.z + dz)) dolly.position.z += dz;
   };
 
   const resize = () => {
@@ -509,7 +516,7 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
       __walk: {
         go: (id: string) => goTo(id),
         read: (id: string) => { const t = find(id); if (t) openReader(t); },
-        where: () => ({ room: roomId, head: headWorld().toArray(), yaw: headYaw() }),
+        where: () => ({ room: roomId, head: headWorld().toArray(), yaw: headYaw(), intrusion: room?.intrusion(head.x, head.z) }),
         move: (x: number, z: number, yaw = 0) => place(x, z, yaw),
       },
     });

@@ -106,3 +106,70 @@ export function tangle(
   }
   return { segs, glue, knots };
 }
+
+/** Tie each knot to its few nearest neighbours (a cobweb's irregular mesh). */
+function connect(knots: THREE.Vector3[], rand: () => number, extra = 3): number[] {
+  const segs: number[] = [];
+  const seen = new Set<string>();
+  knots.forEach((a, i) => {
+    const near = knots
+      .map((b, j) => ({ j, d: a.distanceToSquared(b) }))
+      .filter((o) => o.j !== i)
+      .sort((p, q) => p.d - q.d)
+      .slice(0, 2 + Math.floor(rand() * extra));
+    for (const { j } of near) {
+      const k = i < j ? `${i}-${j}` : `${j}-${i}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      segs.push(a.x, a.y, a.z, knots[j].x, knots[j].y, knots[j].z);
+    }
+  });
+  return segs;
+}
+
+/**
+ * A cobweb tucked into a corner where walls meet the ceiling: dense at the
+ * corner, thinning outward, with some knots pinned to the surfaces so the
+ * threads look anchored rather than floating.
+ *   ax / az: which way is "into the room" from the corner (±1), or 0 to
+ *   spread both ways along a wall-ceiling junction.
+ */
+export function cornerWeb(
+  rand: () => number,
+  corner: THREE.Vector3,
+  ax: number,
+  az: number,
+  size: number,
+  count = 26,
+): { segs: number[]; knots: THREE.Vector3[] } {
+  const knots: THREE.Vector3[] = [];
+  const out = (a: number) => (a === 0 ? (rand() * 2 - 1) : a * Math.pow(rand(), 1.7));
+  for (let i = 0; i < count; i++) {
+    const k = new THREE.Vector3(
+      corner.x + out(ax) * size,
+      corner.y - Math.pow(rand(), 1.5) * size * 0.75,
+      corner.z + out(az) * size,
+    );
+    // pin about a third of the knots to a surface: the ceiling or a wall
+    const pin = rand();
+    if (pin < 0.15) k.y = corner.y - 0.005;
+    else if (pin < 0.3 && ax !== 0) k.x = corner.x + ax * 0.005;
+    else if (pin < 0.38 && az !== 0) k.z = corner.z + az * 0.005;
+    knots.push(k);
+  }
+  return { segs: connect(knots, rand, 2), knots };
+}
+
+/** A single long thread sagging between two points (a catenary, near enough). */
+export function drape(a: THREE.Vector3, b: THREE.Vector3, sag: number, n = 18): number[] {
+  const segs: number[] = [];
+  let prev = a.clone();
+  for (let i = 1; i <= n; i++) {
+    const t = i / n;
+    const p = a.clone().lerp(b, t);
+    p.y -= sag * 4 * t * (1 - t);
+    segs.push(prev.x, prev.y, prev.z, p.x, p.y, p.z);
+    prev = p;
+  }
+  return segs;
+}

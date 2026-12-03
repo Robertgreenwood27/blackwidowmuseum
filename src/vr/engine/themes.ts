@@ -42,14 +42,14 @@ const base: Omit<Theme, "name" | "feature" | "pattern"> = {
   light: 0xe8e2d6,
   lightIntensity: 1.1,
   wash: 0xece6d9,
-  washOpacity: 0.11,
+  washOpacity: 0.17,
   fog: 0x050506,
   fogDensity: 0.035,
   centrepiece: null,
 };
 
 export const THEMES: Record<string, Theme> = {
-  rotunda: { ...base, name: "The Rotunda", height: 11, feature: "web", pattern: "slate", fogDensity: 0.022, centrepiece: "widow", lightIntensity: 1.7, washOpacity: 0.16, wall: 0x1e1b1f },
+  rotunda: { ...base, name: "The Rotunda", height: 11, feature: "web", pattern: "slate", fogDensity: 0.022, centrepiece: "widow", lightIntensity: 1.05, washOpacity: 0.2, wall: 0x1e1b1f },
   // anatomical theatre: ribbed vault overhead, the specimen in the middle
   body: { ...base, name: "Anatomical theatre", height: 5.6, feature: "ribs", pattern: "stone", wall: 0x1d191b, centrepiece: "widow" },
   // laboratory: cool light, tiled floor, a grid of ceiling lamps, one drop of red
@@ -57,7 +57,7 @@ export const THEMES: Record<string, Theme> = {
   // a room strung with silk, gumfoot lines dropping to the floor
   web: { ...base, name: "Silk room", height: 6.2, feature: "silk", pattern: "slate", wall: 0x141316, fogDensity: 0.045 },
   // senses: darkest room; the floor carries vibration
-  senses: { ...base, name: "Listening room", height: 4.6, feature: "rings", pattern: "terrazzo", wall: 0x111013, lightIntensity: 0.7, washOpacity: 0.14 },
+  senses: { ...base, name: "Listening room", height: 4.6, feature: "rings", pattern: "terrazzo", wall: 0x111013, lightIntensity: 0.8, washOpacity: 0.2 },
   // life cycle: egg-sac lanterns hanging on threads
   life: { ...base, name: "Nursery", height: 5.4, feature: "sacs", pattern: "stone", light: 0xf0e6d2, wash: 0xf2e7cf, wall: 0x1c1a19 },
   // genus: a long cabinet of species, panelled and railed in brass

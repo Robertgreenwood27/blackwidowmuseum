@@ -19,7 +19,7 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Bay, Plan, PlanText, Room } from "../types";
 import type { Kit } from "./kit";
 import { glowTexture, makePanel, SILK_3, type Block, type Fonts, type Panel } from "./panels";
-import { beads, hash, rng, strands, tangle } from "./silk";
+import { beads, cornerWeb, drape, hash, rng, strands, tangle } from "./silk";
 import { hallsTheme, themeFor, type Theme } from "./themes";
 import { loadWidow, type Widow } from "@/components/entrance/widow";
 
@@ -32,6 +32,12 @@ export type BuiltRoom = {
   theme: Theme;
   /** can a visitor stand here? */
   walkable: (x: number, z: number) => boolean;
+  /**
+   * How far (m) a point is inside furniture or outside the room; 0 when free.
+   * A headset tracks your real head, so you can lean into a case or a wall;
+   * a step that reduces this is always allowed, so you can never get stuck.
+   */
+  intrusion: (x: number, z: number) => number;
   /** if the head has stepped through a doorway, where does it lead? */
   doorAt: (head: THREE.Vector3) => string | null;
   spawn: (from: string | null, at?: string) => { x: number; z: number; yaw: number };
@@ -62,7 +68,7 @@ function floorTexture(pattern: Theme["pattern"], color: number, seed: number, an
   const c = document.createElement("canvas");
   c.width = c.height = S;
   const g = c.getContext("2d")!;
-  const base = new THREE.Color(color);
+  const base = new THREE.Color(color).multiplyScalar(2);
   const rand = rng(seed);
   const shade = (k: number) => `#${base.clone().multiplyScalar(k).getHexString()}`;
   g.fillStyle = shade(1);
@@ -102,6 +108,23 @@ function floorTexture(pattern: Theme["pattern"], color: number, seed: number, an
   return t;
 }
 
+let coveTex: THREE.Texture | null = null;
+function coveTexture(): THREE.Texture {
+  if (coveTex) return coveTex;
+  const c = document.createElement("canvas");
+  c.width = 4;
+  c.height = 128;
+  const g = c.getContext("2d")!;
+  const grd = g.createLinearGradient(0, 0, 0, 128);
+  grd.addColorStop(0, "rgba(255,255,255,1)");
+  grd.addColorStop(0.25, "rgba(255,255,255,.45)");
+  grd.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 4, 128);
+  coveTex = new THREE.CanvasTexture(c);
+  return coveTex;
+}
+
 /* ---------------------------------------------------------------- walls */
 /** A straight wall with door openings; built in slot-ish space (x along, interior face at z=0). */
 function wallGeometry(from: number, to: number, height: number, openings: number[]): THREE.BufferGeometry[] {
@@ -135,20 +158,25 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
   const bayFronts = new Map<string, Slot>();
   /** furniture footprints you can't walk through: [minX, minZ, maxX, maxZ] (+ a body's width) */
   const blocks: [number, number, number, number][] = [];
-  const block = (x: number, z: number, hx: number, hz: number) => blocks.push([x - hx - 0.25, z - hz - 0.25, x + hx + 0.25, z + hz + 0.25]);
+  const block = (x: number, z: number, hx: number, hz: number) => blocks.push([x - hx - 0.18, z - hz - 0.18, x + hx + 0.18, z + hz + 0.18]);
   const glow = glowTexture();
 
   /* ---------- shared materials for this room ---------- */
-  const wallMat = new THREE.MeshLambertMaterial({ color: theme.wall });
-  const ceilMat = new THREE.MeshLambertMaterial({ color: theme.ceiling });
+  // surfaces a little lighter than the theme swatch: dark, but never a void
+  const wallMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(theme.wall).multiplyScalar(2.2) });
+  const ceilMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(theme.ceiling).multiplyScalar(2.4) });
   const voidMat = new THREE.MeshBasicMaterial({ color: 0x020203, side: THREE.BackSide });
   const washMat = new THREE.MeshBasicMaterial({
     color: theme.wash, map: glow, transparent: true, opacity: theme.washOpacity, depthWrite: false, blending: THREE.AdditiveBlending,
   });
   const poolMat = washMat.clone();
-  poolMat.opacity = theme.washOpacity * 0.7;
+  poolMat.opacity = theme.washOpacity * 1.1;
+  // cove light: a soft glow along the top of every wall, as if lit from a hidden trough
+  const coveMat = new THREE.MeshBasicMaterial({
+    color: theme.wash, map: coveTexture(), transparent: true, opacity: 0.16, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
   const hitMat = new THREE.MeshBasicMaterial({ visible: false });
-  bin.push(wallMat, ceilMat, voidMat, washMat, poolMat, hitMat);
+  bin.push(wallMat, ceilMat, voidMat, washMat, poolMat, hitMat, coveMat);
 
   const plane = (w: number, h: number) => {
     const g = new THREE.PlaneGeometry(w, h);
@@ -321,12 +349,23 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
   };
 
   /* ---------- lights ---------- */
-  const hemi = new THREE.HemisphereLight(theme.light, 0x050404, 0.9 * theme.lightIntensity);
-  const key = new THREE.DirectionalLight(theme.light, 0.8 * theme.lightIntensity);
+  // ground colour = light bouncing back up off the floor, so ceilings aren't a void
+  const hemi = new THREE.HemisphereLight(theme.light, 0x3a332c, 1.6 * theme.lightIntensity);
+  const key = new THREE.DirectionalLight(theme.light, 1.3 * theme.lightIntensity);
   key.position.set(1.5, 6, 2);
-  group.add(hemi, key);
+  const fill = new THREE.DirectionalLight(theme.light, 0.55 * theme.lightIntensity);
+  fill.position.set(-2, 3, -4);
+  group.add(hemi, key, fill);
+
+  /** a cove strip along one wall, in slot space */
+  const cove = (s: Slot, from: number, to: number, H: number) => {
+    const m = new THREE.Mesh(plane(to - from, 1.6), coveMat);
+    m.position.set((from + to) / 2, H - 0.8, 0.015);
+    s.group.add(m);
+  };
 
   let walkable: BuiltRoom["walkable"];
+  let outside: (x: number, z: number) => number;
   let spawnDefault: { x: number; z: number; yaw: number };
   
   if (room.kind === "rotunda") {
@@ -345,6 +384,7 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
       const isDoor = k > 0 && k - 1 < room.bays.length;
       const m = s.group.matrixWorld;
       wallGeos.push(...wallGeometry(-side / 2 - 0.3, side / 2 + 0.3, H, isDoor ? [0] : []).map((gg) => gg.applyMatrix4(m)));
+      cove(s, -side / 2, side / 2, 5.2);
       if (isDoor) {
         const b = room.bays[k - 1];
         if (b.kind !== "door") continue;
@@ -394,7 +434,8 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
     bin.push(floorGeo, ceilGeo);
     group.add(new THREE.Mesh(floorGeo, floorMat), new THREE.Mesh(ceilGeo, ceilMat));
 
-    walkable = (x, z) => normals.every((n) => n.x * x + n.y * z < R - 0.35);
+    outside = (x, z) => Math.max(0, ...normals.map((n) => n.x * x + n.y * z - (R - 0.35)));
+    walkable = (x, z) => outside(x, z) === 0;
     spawnDefault = { x: 0, z: 5.2, yaw: 0 };
 
     // the web: a tangle in the dome, gumfoot lines down to each vault door
@@ -456,6 +497,10 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
     geos.forEach((gg) => gg.dispose());
     bin.push(wallGeo);
     group.add(new THREE.Mesh(wallGeo, wallMat));
+    cove(sLeft, 0, L, H);
+    cove(sRight, -L, 0, H);
+    cove(sNear, -W / 2, W / 2, H);
+    cove(sFar, -W / 2, W / 2, H);
 
     const floorTex = floorTexture(theme.pattern, theme.floor, hash(room.id), anisotropy);
     floorTex.repeat.set(W / 2, L / 2);
@@ -524,7 +569,8 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
       pool(sFar.group, imgX + 1.0, 4.5);
     }
 
-    walkable = (x, z) => x > -W / 2 + 0.35 && x < W / 2 - 0.35 && z < -0.35 && z > -L + 0.35;
+    outside = (x, z) => Math.max(0, -W / 2 + 0.35 - x, x - (W / 2 - 0.35), z + 0.35, -L + 0.35 - z);
+    walkable = (x, z) => outside(x, z) === 0;
     spawnDefault = { x: 0, z: -1.6, yaw: 0 };
 
     // benches down the middle, between bay rows (clear of the centrepiece)
@@ -582,6 +628,43 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
     }
 
     buildFeature(theme, W, H, L, bays.map((x) => ({ z: x.z, left: x.left, door: x.b.kind === "door" })));
+    if (theme.feature !== "silk") ceilingWebs(W, H, L);
+  }
+
+  /* ---------------------------------------------------------------- ceiling webs */
+  /*
+   * Every gallery is a little inhabited: cobwebs in the top corners, smaller
+   * ones along the wall-ceiling junctions, and a few long threads sagging
+   * across the room, the kind a widow lays down when she's exploring.
+   * Tangle-style and irregular, never an orb.
+   */
+  function ceilingWebs(W: number, H: number, L: number) {
+    const segs: number[] = [];
+    const knots: THREE.Vector3[] = [];
+    const add = (r: { segs: number[]; knots: THREE.Vector3[] }) => (segs.push(...r.segs), knots.push(...r.knots));
+    for (const [x, z] of [[-W / 2, 0], [W / 2, 0], [-W / 2, -L], [W / 2, -L]] as const) {
+      add(cornerWeb(rand, new THREE.Vector3(x, H, z), x < 0 ? 1 : -1, z === 0 ? -1 : 1, 1.7 + rand() * 0.9, 48));
+    }
+    for (const x of [-W / 2, W / 2]) {
+      for (let z = -3 - rand() * 3; z > -L + 3; z -= 4 + rand() * 5) {
+        if (rand() < 0.35) continue;
+        add(cornerWeb(rand, new THREE.Vector3(x, H, z), x < 0 ? 1 : -1, 0, 0.8 + rand() * 0.8, 24));
+      }
+    }
+    // long draped threads, wall to wall and corner to corner
+    const n = 3 + Math.floor(L / 9);
+    for (let i = 0; i < n; i++) {
+      const z1 = -1 - rand() * (L - 2);
+      const z2 = z1 + (rand() - 0.5) * 6;
+      const a = new THREE.Vector3(-W / 2 + 0.01, H - 0.05 - rand() * 0.5, z1);
+      const b = new THREE.Vector3(W / 2 - 0.01, H - 0.05 - rand() * 0.5, Math.max(-L + 0.5, Math.min(-0.5, z2)));
+      segs.push(...drape(a, b, 0.25 + rand() * 0.7));
+    }
+    const s = strands(segs, 0.55, 0.07, 0.0032);
+    // a little caught light at the knots
+    const k = beads(knots.flatMap((v) => [v.x, v.y, v.z]), 0.018, 0.75, glow);
+    bin.push(s, k);
+    group.add(s.group, k.points);
   }
 
   /* ---------------------------------------------------------------- features */
@@ -754,6 +837,20 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
   }
 
   /* ---------------------------------------------------------------- API */
+  const inThroat = (x: number, z: number) => {
+    const p = new THREE.Vector3(x, 0, z);
+    return doors.some((d) => {
+      const l = throat(p, d);
+      return Math.abs(l.x) < DOOR_W / 2 - 0.15 && l.z > -1.0 && l.z < 0.8;
+    });
+  };
+  function intrusion(x: number, z: number): number {
+    let d = 0;
+    for (const [a, b, c, e] of blocks) if (x > a && x < c && z > b && z < e) d += Math.min(x - a, c - x, z - b, e - z);
+    // you may step into a doorway's throat (and through it)
+    if (!walkable(x, z) && !inThroat(x, z)) d += outside(x, z) + 0.001;
+    return d;
+  }
   const v = new THREE.Vector3();
   const throat = (p: THREE.Vector3, d: DoorRec) => {
     v.copy(p).applyMatrix4(d.slot.inv);
@@ -769,16 +866,8 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
     group,
     hits,
     theme,
-    walkable: (x, z) => {
-      if (blocks.some(([a, b, c, d]) => x > a && x < c && z > b && z < d)) return false;
-      if (walkable(x, z)) return true;
-      // you may step into a doorway's throat (and through it)
-      const p = new THREE.Vector3(x, 0, z);
-      return doors.some((d) => {
-        const l = throat(p, d);
-        return Math.abs(l.x) < DOOR_W / 2 - 0.15 && l.z > -1.0 && l.z < 0.8;
-      });
-    },
+    walkable: (x, z) => intrusion(x, z) === 0,
+    intrusion,
     doorAt: (head) => {
       for (const d of doors) {
         const l = throat(head, d);
