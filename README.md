@@ -117,8 +117,11 @@ Quest browser) or on a desktop (click to look, WASD to walk). Nothing in `conten
 **In a headset:** WebXR needs HTTPS. Either open a deployed URL in the headset browser, or run
 `npm run dev:vr` and open `https://<this computer's LAN IP>:3000/vr` (accept the self-signed
 certificate warning). Left stick walks, right stick forward aims a teleport (release to jump),
-right stick sideways snap-turns, trigger reads a case or goes through a doorway, B or Y resets
+right stick sideways snap-turns, trigger reads a case or goes through a doorway, grip picks up a
+specimen (reach in, or point and squeeze to pull it to you; let go and it drifts home), B or Y resets
 your eye height to standing (it also lifts you automatically if the headset reports no floor).
+With hand tracking your hands appear as cotton gloves: pinch works as the trigger, and pinching at
+the floor steps you there. Controller and hand models are self-hosted in `public/models/xr/` (MIT).
 
 ## Routes reserved by the building
 

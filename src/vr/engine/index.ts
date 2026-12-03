@@ -11,9 +11,14 @@
  *   Headset  left stick: walk · right stick: push forward to aim a teleport
  *            arc, release to jump; left/right to snap-turn · trigger: read
  *            the case you point at, or go through the door you point at ·
- *            B / Y: set your eye height to standing (if you feel too low)
+ *            B / Y: set your eye height to standing (if you feel too low) ·
+ *            grip (squeeze): pick up a specimen within reach; point at one
+ *            and squeeze to pull it to your hand; let go and it goes home
+ *   Hands    (hand tracking) pinch = trigger: read, go, pick up; pinch at
+ *            the floor to step there. Hands are drawn as cotton gloves.
  *   Desktop  click to look around (mouse) · WASD / arrows to walk ·
- *            click a case to read it, a doorway to go through · Esc to let go
+ *            click a case to read it, a doorway to go through, a specimen
+ *            to hold it (move the mouse to turn it, click to put it back)
  */
 import * as THREE from "three";
 import type { Plan, PlanText } from "../types";
@@ -21,11 +26,15 @@ import { ROTUNDA } from "../types";
 import { loadKit, type Kit } from "./kit";
 import { loadFonts, makePanel, SILK_3, type Block, type Fonts, type Panel } from "./panels";
 import { buildRoom, type Action, type BuiltRoom } from "./room";
+import { Holding, type Grabbable } from "./grab";
+import { XRControllerModelFactory } from "three/examples/jsm/webxr/XRControllerModelFactory.js";
+import { XRHandModelFactory } from "three/examples/jsm/webxr/XRHandModelFactory.js";
 
 export type EngineEvents = {
   onRoom: (roomId: string, title: string, href: string | null) => void;
   onRead: (id: string) => void;
   onXR: (presenting: boolean) => void;
+  onInspect?: (holding: boolean) => void;
 };
 
 export type Engine = {
@@ -97,6 +106,7 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
   let roomId = "";
   let busy = false;
   const wait = (s: number) => new Promise((r) => setTimeout(r, s * 1000));
+  const holding = new Holding(scene);
 
   async function goTo(next: string, at?: string) {
     if (busy || !plan.rooms[next]) return;
@@ -105,6 +115,10 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
     fadeTarget = 1;
     await wait(FADE);
     const from = roomId;
+    // put every specimen back before the room comes down
+    stopInspecting(false);
+    hands.forEach((h) => (h.held = null));
+    holding.settleAll();
     room?.dispose();
     room = null;
     renderer.renderLists.dispose();
@@ -196,7 +210,8 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
   };
   const act = (a: Action) => {
     if (a.kind === "go") void goTo(a.target);
-    else openReader(a.text);
+    else if (a.kind === "read") openReader(a.text);
+    else if (!renderer.xr.isPresenting) startInspecting(a.grab);
   };
   const trigger = (origin: THREE.Vector3, dir: THREE.Vector3) => {
     if (busy) return;
@@ -212,13 +227,37 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
     if (e.type === "keydown") keys.add(e.code);
     else keys.delete(e.code);
   };
+  /* desktop: hold a specimen up in front of you and turn it with the mouse */
+  let inspecting: Grabbable | null = null;
+  const qa = new THREE.Quaternion();
+  function startInspecting(g: Grabbable) {
+    if (holding.isHeld(g)) return;
+    holding.grab(g, camera);
+    g.object.position.set(0, -0.03, -0.62);
+    g.object.quaternion.identity(); // her underside, and the hourglass, toward you
+    inspecting = g;
+    ev.onInspect?.(true);
+  }
+  function stopInspecting(animate = true) {
+    if (!inspecting) return;
+    if (animate) holding.release(inspecting);
+    inspecting = null;
+    ev.onInspect?.(false);
+  }
   const onMouseMove = (e: MouseEvent) => {
     if (document.pointerLockElement !== renderer.domElement) return;
+    if (inspecting) {
+      const o = inspecting.object;
+      o.quaternion.premultiply(qa.setFromAxisAngle(new THREE.Vector3(0, 1, 0), e.movementX * 0.006));
+      o.quaternion.premultiply(qa.setFromAxisAngle(new THREE.Vector3(1, 0, 0), e.movementY * 0.006));
+      return;
+    }
     dolly.rotation.y -= e.movementX * 0.0022;
     pitch = THREE.MathUtils.clamp(pitch - e.movementY * 0.0022, -1.3, 1.3);
   };
   const onClick = () => {
     if (renderer.xr.isPresenting) return;
+    if (inspecting) return stopInspecting();
     if (document.pointerLockElement !== renderer.domElement) {
       renderer.domElement.requestPointerLock?.();
       return;
@@ -243,11 +282,22 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
 
   /* ---------------------------------------------------------------- headset */
   type Hand = {
-    ctl: THREE.Group;
+    ctl: THREE.Group; // target-ray space: where you point
+    grip: THREE.Group; // grip space: where you hold
+    handSpace: THREE.XRHandSpace; // tracked hand joints (hand tracking only)
     source: XRInputSource | null;
     beam: THREE.Line;
     dot: THREE.Mesh;
+    held: Grabbable | null;
   };
+  const controllerModels = new XRControllerModelFactory().setPath("/models/xr");
+  // tracked hands, dressed as the white cotton gloves curators handle specimens in
+  const glove = new THREE.MeshLambertMaterial({ color: 0xe9e3d6 });
+  const handModels = new XRHandModelFactory(null, (model: THREE.Object3D) =>
+    model.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).material = glove;
+    }),
+  ).setPath("/models/xr/generic-hand/");
   const beamGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]);
   const beamMat = new THREE.LineBasicMaterial({ color: 0xece6d9, transparent: true, opacity: 0.45 });
   const dotGeo = new THREE.SphereGeometry(0.012, 10, 8);
@@ -263,17 +313,87 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
     dot.visible = false;
     scene.add(dot);
     dolly.add(ctl);
-    const h: Hand = { ctl, source: null, beam, dot };
+    const grip = renderer.xr.getControllerGrip(i);
+    grip.add(controllerModels.createControllerModel(grip));
+    dolly.add(grip);
+    const handSpace = renderer.xr.getHand(i);
+    handSpace.add(handModels.createHandModel(handSpace, "mesh"));
+    dolly.add(handSpace);
+    const h: Hand = { ctl, grip, handSpace, source: null, beam, dot, held: null };
     ctl.addEventListener("connected", (e) => (h.source = (e as unknown as { data: XRInputSource }).data));
-    ctl.addEventListener("disconnected", () => (h.source = null));
+    ctl.addEventListener("disconnected", () => {
+      if (h.held) release(h);
+      h.source = null;
+    });
+    // trigger (or pinch): pick up what's in reach, else read / go / pull a specimen to you
     ctl.addEventListener("selectstart", () => {
-      if (aiming) return;
+      if (aiming || busy) return;
+      if (reader) return closeReader();
+      if (grabNear(h)) return;
       const o = ctl.getWorldPosition(new THREE.Vector3());
       const d = new THREE.Vector3(0, 0, -1).applyQuaternion(ctl.getWorldQuaternion(new THREE.Quaternion()));
-      trigger(o, d);
+      const p = pick(o, d);
+      if (p?.action.kind === "hold") return grabFar(h, p.action.grab);
+      if (p) return act(p.action);
+      if (h.source?.hand) stepTo(o, d); // hands have no thumbsticks: pinch at the floor to step there
     });
+    ctl.addEventListener("selectend", () => h.held && release(h));
+    // grip button: grab only
+    ctl.addEventListener("squeezestart", () => {
+      if (busy || grabNear(h)) return;
+      const o = ctl.getWorldPosition(new THREE.Vector3());
+      const d = new THREE.Vector3(0, 0, -1).applyQuaternion(ctl.getWorldQuaternion(new THREE.Quaternion()));
+      const p = pick(o, d);
+      if (p?.action.kind === "hold") grabFar(h, p.action.grab);
+    });
+    ctl.addEventListener("squeezeend", () => h.held && release(h));
     return h;
   });
+
+  /** Where this hand holds things: between thumb and finger, or the controller's grip. */
+  const holdPoint = (h: Hand) => {
+    const j = h.handSpace.joints;
+    if (h.source?.hand && j["index-finger-tip"] && j["thumb-tip"]) {
+      const a = j["index-finger-tip"].getWorldPosition(new THREE.Vector3());
+      return a.add(j["thumb-tip"].getWorldPosition(new THREE.Vector3())).multiplyScalar(0.5);
+    }
+    return h.grip.getWorldPosition(new THREE.Vector3());
+  };
+  const holder = (h: Hand): THREE.Object3D => (h.source?.hand ? (h.handSpace.joints["wrist"] ?? h.handSpace) : h.grip);
+  const buzz = (h: Hand, v = 0.45, ms = 35) => {
+    const act = h.source?.gamepad?.hapticActuators?.[0] as unknown as { pulse?: (v: number, ms: number) => void } | undefined;
+    act?.pulse?.(v, ms);
+  };
+  function grabNear(h: Hand): boolean {
+    if (!room || h.held) return false;
+    const p = holdPoint(h);
+    const g = room.grabbables.find((x) => !holding.isHeld(x) && x.object.getWorldPosition(new THREE.Vector3()).distanceTo(p) < x.radius + 0.06);
+    if (!g) return false;
+    holding.grab(g, holder(h));
+    h.held = g;
+    buzz(h);
+    return true;
+  }
+  function grabFar(h: Hand, g: Grabbable) {
+    if (h.held || holding.isHeld(g)) return;
+    // she comes to your hand, a little in front of it
+    const d = new THREE.Vector3(0, 0, -1).applyQuaternion(h.ctl.getWorldQuaternion(new THREE.Quaternion()));
+    holding.grab(g, holder(h), holdPoint(h).addScaledVector(d, 0.12));
+    h.held = g;
+    buzz(h, 0.6, 50);
+  }
+  function release(h: Hand) {
+    if (!h.held) return;
+    holding.release(h.held);
+    h.held = null;
+    buzz(h, 0.2, 20);
+  }
+  /** Step to where a pointing ray meets the floor (hand tracking). */
+  function stepTo(o: THREE.Vector3, d: THREE.Vector3) {
+    if (d.y > -0.05 || !room) return;
+    const p = o.clone().addScaledVector(d, -o.y / d.y);
+    if (p.distanceTo(o) < 10 && room.walkable(p.x, p.z)) place(p.x, p.z, headYaw());
+  }
 
   // teleport arc
   const ARC_N = 48;
@@ -327,7 +447,7 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
   async function enterVR() {
     if (!navigator.xr) return;
     const session = await navigator.xr.requestSession("immersive-vr", {
-      optionalFeatures: ["local-floor", "bounded-floor"],
+      optionalFeatures: ["local-floor", "bounded-floor", "hand-tracking"],
     });
     await renderer.xr.setSession(session);
     if (document.pointerLockElement) document.exitPointerLock();
@@ -424,7 +544,7 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
         tryMove((fwd.x * f + side.x * s) * WALK * run * dt, (fwd.z * f + side.z * s) * WALK * run * dt);
       }
       // what the crosshair rests on
-      const p = room && !reader ? pick(camera.getWorldPosition(new THREE.Vector3()), camera.getWorldDirection(new THREE.Vector3())) : null;
+      const p = room && !reader && !inspecting ? pick(camera.getWorldPosition(new THREE.Vector3()), camera.getWorldDirection(new THREE.Vector3())) : null;
       reticle.visible = !!p;
       if (p) {
         reticle.position.copy(p.point);
@@ -491,6 +611,7 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
       if (!aiming) marker.visible = false;
     }
 
+    holding.update(dt);
     if (room && !busy) {
       room.update(t, dt);
       const to = room.doorAt(headWorld());
@@ -518,6 +639,10 @@ export async function startEngine(host: HTMLElement, plan: Plan, start: { room: 
         read: (id: string) => { const t = find(id); if (t) openReader(t); },
         where: () => ({ room: roomId, head: headWorld().toArray(), yaw: headYaw(), intrusion: room?.intrusion(head.x, head.z) }),
         move: (x: number, z: number, yaw = 0) => place(x, z, yaw),
+        hold: () => room?.grabbables[0] && startInspecting(room.grabbables[0]),
+        turn: (yaw: number, pitch: number) => inspecting?.object.rotateY(yaw).rotateX(pitch),
+        drop: () => stopInspecting(),
+        held: () => room?.grabbables.map((g) => ({ held: holding.isHeld(g), parent: g.object.parent?.type, at: g.object.getWorldPosition(new THREE.Vector3()).toArray().map((v) => +v.toFixed(3)) })),
       },
     });
   }

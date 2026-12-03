@@ -22,14 +22,17 @@ import { glowTexture, makePanel, SILK_3, type Block, type Fonts, type Panel } fr
 import { beads, cornerWeb, drape, hash, rng, strands, tangle } from "./silk";
 import { hallsTheme, themeFor, type Theme } from "./themes";
 import { loadWidow, type Widow } from "@/components/entrance/widow";
+import { grabbable, type Grabbable } from "./grab";
 
-export type Action = { kind: "read"; text: PlanText } | { kind: "go"; target: string };
+export type Action = { kind: "read"; text: PlanText } | { kind: "go"; target: string } | { kind: "hold"; grab: Grabbable };
 
 export type BuiltRoom = {
   group: THREE.Group;
   /** meshes a pointer can hit; each carries userData.action */
   hits: THREE.Mesh[];
   theme: Theme;
+  /** specimens a visitor can pick up (filled in as they load) */
+  grabbables: Grabbable[];
   /** can a visitor stand here? */
   walkable: (x: number, z: number) => boolean;
   /**
@@ -155,6 +158,7 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
   const hits: THREE.Mesh[] = [];
   const animators: ((t: number, dt: number) => void)[] = [];
   const doors: DoorRec[] = [];
+  const grabbables: Grabbable[] = [];
   const bayFronts = new Map<string, Slot>();
   /** furniture footprints you can't walk through: [minX, minZ, maxX, maxZ] (+ a body's width) */
   const blocks: [number, number, number, number][] = [];
@@ -832,6 +836,18 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
         // hourglass toward the room's entrance (or, in the rotunda, toward where you arrive)
         group.add(widow.root);
         animators.push((t) => widow.update(t));
+        // a specimen in a case is small enough to hold; the giant in the rotunda is not
+        if (span < 1) {
+          const g = grabbable(widow.root, span * 0.75);
+          grabbables.push(g);
+          // something to point at (or click) from a distance
+          const m = new THREE.Mesh(new THREE.SphereGeometry(span * 0.6, 12, 8), hitMat);
+          bin.push(m.geometry);
+          m.position.copy(at);
+          m.userData.action = { kind: "hold", grab: g } satisfies Action;
+          group.add(m);
+          hits.unshift(m); // ahead of the case's own hit planes
+        }
       })
       .catch((err) => console.warn("[walkthrough] widow failed to load", err));
   }
@@ -866,6 +882,7 @@ export async function buildRoom(room: Room, ctx: BuildContext): Promise<BuiltRoo
     group,
     hits,
     theme,
+    grabbables,
     walkable: (x, z) => intrusion(x, z) === 0,
     intrusion,
     doorAt: (head) => {

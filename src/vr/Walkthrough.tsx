@@ -19,6 +19,7 @@ export default function Walkthrough() {
   const [here, setHere] = useState<{ title: string; href: string | null }>({ title: "The Rotunda", href: null });
   const [vr, setVr] = useState(false);
   const [inVr, setInVr] = useState(false);
+  const [holding, setHolding] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -36,6 +37,7 @@ export default function Walkthrough() {
         onRoom: (_, title, href) => setHere({ title, href }),
         onRead: (id) => markVisited(id),
         onXR: setInVr,
+        onInspect: setHolding,
       });
       if (cancelled) return e.dispose();
       engine.current = e;
@@ -65,7 +67,9 @@ export default function Walkthrough() {
         {state === "ready" && !inVr && (
           <>
             <span className={`label ${s.help}`}>
-              Click to look · WASD to walk · Shift to hurry · click a case to read it, a doorway to go through · Esc to let go
+              {holding
+                ? "Holding the specimen · move the mouse to turn her over · click to put her back"
+                : "Click to look · WASD to walk · Shift to hurry · click a case to read it, a doorway to go through, a specimen to hold it · Esc to let go"}
             </span>
             {vr ? (
               <button className={s.vr} onClick={() => engine.current?.enterVR()}>Enter VR</button>
